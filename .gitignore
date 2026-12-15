@@ -1,0 +1,7 @@
+# extrato do OpenStreetMap e saída do gerador: nunca no git (o workflow publica direto no Pages)
+*.pbf
+*.pbf.md5
+radares/
+carregadores/
+site/
+__pycache__/

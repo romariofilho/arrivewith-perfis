@@ -1,0 +1,79 @@
+# Radares e eletropostos por estado para o ArriveWith (edição loja): uma vez por semana, gera
+# radares/<UF>.json.gz, carregadores/<UF>.json.gz e os indice.json do extrato do Brasil da Geofabrik
+# (OpenStreetMap, ODbL) e publica no GitHub Pages junto com o README e perfis/. Só roda agendado ou à
+# mão (workflow_dispatch); um push em perfis/ só republica, sem gerar de novo (os arquivos vêm do
+# próprio Pages).
+#
+# Pré-requisito: Settings > Pages > Source = "GitHub Actions" (hoje é a branch main). Até essa troca,
+# o deploy deste workflow falha e o Pages continua servindo a branch main como antes.
+name: Radares e eletropostos por estado
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # segunda, 03:17 em Brasília
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["perfis/**", "README.md"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Gerar os radares e os eletropostos (agendado ou à mão)
+        if: github.event_name != 'push'
+        run: |
+          pip install --quiet "osmium>=4,<5"
+          curl -fsSL -o brazil-latest.osm.pbf https://download.geofabrik.de/south-america/brazil-latest.osm.pbf
+          curl -fsSL -o brazil-latest.osm.pbf.md5 https://download.geofabrik.de/south-america/brazil-latest.osm.pbf.md5
+          md5sum -c brazil-latest.osm.pbf.md5
+          python ferramentas/gerar_radares.py --pbf brazil-latest.osm.pbf --saida site/radares \
+            --carregadores site/carregadores
+          rm -f brazil-latest.osm.pbf
+
+      - name: Manter os radares e os eletropostos publicados (push em perfis/)
+        if: github.event_name == 'push'
+        run: |
+          for pasta in radares carregadores; do
+            base=https://romariofilho.github.io/arrivewith-perfis/$pasta
+            mkdir -p site/$pasta
+            if curl -fsSL -o site/$pasta/indice.json "$base/indice.json"; then
+              for uf in $(python -c "import json,sys;print(' '.join(json.load(open(sys.argv[1]))['estados']))" site/$pasta/indice.json); do
+                curl -fsSL -o "site/$pasta/$uf.json.gz" "$base/$uf.json.gz"
+              done
+            else
+              rm -rf site/$pasta   # ainda não publicado
+            fi
+          done
+
+      - name: Montar o site
+        run: |
+          cp -r README.md perfis site/
+          touch site/.nojekyll
+          find site -type f | sort
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
