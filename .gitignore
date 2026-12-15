@@ -2,5 +2,6 @@
 *.pbf
 *.pbf.md5
 radares/
+carregadores/
 site/
 __pycache__/

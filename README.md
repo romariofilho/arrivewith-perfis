@@ -20,7 +20,14 @@ lists the speed cameras (`highway=speed_camera` with `maxspeed`) inside the stat
 the shape of their road. The app picks the state from its position on the device and downloads only
 that state's file: the position never leaves the phone.
 
-Speed camera data © OpenStreetMap contributors, available under the
+## Charging stations by state (`carregadores/`)
+
+`carregadores/<UF>.json.gz` and `carregadores/indice.json` come from the same generator and workflow
+(`--carregadores`): the `amenity=charging_station` nodes and ways inside each state's bounding box,
+with name, operator, connectors, power and address when tagged. The app downloads the files of the
+states around its position (picked on the device) and searches them locally.
+
+Speed camera and charging station data © OpenStreetMap contributors, available under the
 [Open Database License (ODbL)](https://www.openstreetmap.org/copyright).
 
 This repository holds only these public files and the generator: no app code, no user data.

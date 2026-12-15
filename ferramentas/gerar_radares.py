@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Radares por estado para a edição loja (ArriveWith), a partir do extrato do Brasil da Geofabrik.
+"""Radares e eletropostos por estado para a edição loja (ArriveWith), do extrato do Brasil da Geofabrik.
 
 Lê o .osm.pbf (pyosmium; só leitura, sem rede) e escreve, na pasta de saída:
   <UF>.json.gz   os radares (highway=speed_camera com maxspeed de 10 a 130) de dentro da caixa do
@@ -7,6 +7,13 @@ Lê o .osm.pbf (pyosmium; só leitura, sem rede) e escreve, na pasta de saída:
                  item [id, lat, lon, limite, sentido|null, mão única|null, desenho da via|null]
   indice.json    data de geração, licença e, por estado, quantos radares, bytes e sha256
 Com --estados, também a tabela das caixas dos estados (a mesma que o app embute em EstadosRadar).
+
+Com --carregadores <pasta>, os eletropostos (amenity=charging_station, nós e vias; relações ficam de
+fora) de dentro da caixa de cada estado, em <UF>.json.gz no formato
+{"ver":1,"uf","gerado","n","fonte","elements":[{"id","lat","lon","tags"}]}: os elementos são os da
+consulta do Overpass com "out center tags" (via: centro da caixa dela), só com as etiquetas que o
+app lê (nome, operador, tomadas e potência, endereço, carro/bicicleta). O app (Carregadores.lerOsm)
+lê os dois do mesmo jeito; o id ("n123", "w456") tira os repetidos de estados vizinhos.
 
 O desenho da via é o mesmo que a edição pessoal monta a partir do Overpass (FonteRadares.montar,
 montarVia, amostrar, juntar, rumoVia): a função montar() abaixo é a tradução linha a linha, e o
@@ -19,7 +26,7 @@ caixa o contém (perto da divisa ele vem nos dois; o app junta sem repetir).
 Dados: © OpenStreetMap contributors, licença ODbL (https://www.openstreetmap.org/copyright).
 
 Uso:
-  gerar_radares.py --pbf brazil-latest.osm.pbf --saida radares/ [--estados estados.json]
+  gerar_radares.py --pbf brazil-latest.osm.pbf --saida radares/ [--carregadores carregadores/] [--estados estados.json]
   gerar_radares.py --pbf ... --elementos amostra.json --caixa S,W,N,E   (só a entrada do teste)
 """
 import argparse
@@ -37,6 +44,13 @@ FORMATO_INDICE = 1
 FONTE = "© OpenStreetMap contributors, ODbL (https://www.openstreetmap.org/copyright)"
 PASSO_VIA = 60      # m entre os pontos guardados da via
 VIA_LADO = 700      # m guardados de cada lado do radar
+FORMATO_CARREGADORES = 1
+# as etiquetas que Carregadores.lerOsm lê (as tomadas são as do mapa TOMADAS de lá)
+TOMADAS = ("type2_combo", "chademo", "gb_dc", "type1_combo", "type2", "type2_cable", "type1", "gb_ac",
+           "tesla_supercharger")
+ETIQUETAS_CARREGADOR = {"name", "operator", "brand", "network", "motorcar", "bicycle", "scooter",
+                        "addr:street", "addr:housenumber"} | {"socket:" + t for t in TOMADAS} \
+    | {"socket:" + t + ":output" for t in TOMADAS}
 UFS = ("AC AL AM AP BA CE DF ES GO MA MG MS MT PA PB PE PI PR RJ RN RO RR RS SC SE SP TO").split()
 
 
@@ -232,18 +246,37 @@ def montar(elementos):
 
 # ---------------------------------------------------------------- leitura do extrato
 
-def ler_extrato(pbf, log):
-    """Câmeras, vias delas e caixas dos estados, em 5 passadas só por ids (pouca memória)."""
+def etiquetas_carregador(tags):
+    return {t.k: t.v for t in tags if t.k in ETIQUETAS_CARREGADOR}
+
+
+def ler_extrato(pbf, log, com_carregadores=False):
+    """Câmeras, vias delas, caixas dos estados e (se pedido) eletropostos, em passadas só por ids
+    (pouca memória): 5 passadas, mais 1 com os eletropostos."""
     import osmium
 
     t0 = time.time()
     cameras = {}
-    for n in osmium.FileProcessor(pbf, osmium.osm.NODE).with_filter(osmium.filter.TagFilter(("highway", "speed_camera"))):
+    carregadores = []        # nós prontos; as vias ganham lat/lon depois
+    vias_carregador = []
+    filtro = [("highway", "speed_camera")] + ([("amenity", "charging_station")] if com_carregadores else [])
+    for n in osmium.FileProcessor(pbf, osmium.osm.NODE).with_filter(osmium.filter.TagFilter(*filtro)):
         if not n.location.valid():
             continue
-        cameras[n.id] = {"type": "node", "id": n.id, "lat": round(n.location.lat, 7),
-                         "lon": round(n.location.lon, 7), "tags": {t.k: t.v for t in n.tags}}
-    log(f"{len(cameras)} câmeras ({time.time() - t0:.0f} s)")
+        if n.tags.get("highway") == "speed_camera":
+            cameras[n.id] = {"type": "node", "id": n.id, "lat": round(n.location.lat, 7),
+                             "lon": round(n.location.lon, 7), "tags": {t.k: t.v for t in n.tags}}
+        if com_carregadores and n.tags.get("amenity") == "charging_station":
+            carregadores.append({"id": f"n{n.id}", "lat": round(n.location.lat, 7),
+                                 "lon": round(n.location.lon, 7), "tags": etiquetas_carregador(n.tags)})
+    log(f"{len(cameras)} câmeras, {len(carregadores)} eletropostos em nós ({time.time() - t0:.0f} s)")
+
+    if com_carregadores:
+        filtro_cg = osmium.filter.TagFilter(("amenity", "charging_station"))
+        for o in osmium.FileProcessor(pbf, osmium.osm.WAY).with_filter(filtro_cg):
+            vias_carregador.append({"id": f"w{o.id}", "nodes": [r.ref for r in o.nodes],
+                                    "tags": etiquetas_carregador(o.tags)})
+        log(f"{len(vias_carregador)} eletropostos em vias ({time.time() - t0:.0f} s)")
 
     vias = []
     for w in osmium.FileProcessor(pbf, osmium.osm.WAY).with_filter(osmium.filter.KeyFilter("highway")):
@@ -280,7 +313,7 @@ def ler_extrato(pbf, log):
     log(f"{len(no_uf)} nós das divisas ({time.time() - t0:.0f} s)")
 
     precisa = set(no_uf)
-    for v in vias:
+    for v in vias + vias_carregador:
         precisa.update(v["nodes"])
     pos = {}
     caixas = {uf: [90.0, 180.0, -90.0, -180.0] for uf in UFS}   # s, w, n, e
@@ -299,10 +332,18 @@ def ler_extrato(pbf, log):
         if all(x in pos for x in v["nodes"]):   # via cortada pelo extrato: fica de fora (como sem via)
             v["geometry"] = [{"lat": pos[x][0], "lon": pos[x][1]} for x in v["nodes"]]
             elementos.append(v)
+    for v in vias_carregador:
+        pts = [pos[x] for x in v["nodes"] if x in pos]
+        if not pts:
+            continue
+        # "out center" do Overpass: o centro da caixa da via
+        lats, lons = [p[0] for p in pts], [p[1] for p in pts]
+        carregadores.append({"id": v["id"], "lat": round((min(lats) + max(lats)) / 2, 7),
+                             "lon": round((min(lons) + max(lons)) / 2, 7), "tags": v["tags"]})
     caixas = {uf: [math.floor(c[0] * 1000) / 1000, math.floor(c[1] * 1000) / 1000,
                    math.ceil(c[2] * 1000) / 1000, math.ceil(c[3] * 1000) / 1000]
               for uf, c in sorted(caixas.items())}
-    return elementos, caixas
+    return elementos, caixas, carregadores
 
 
 # ---------------------------------------------------------------- saída
@@ -337,22 +378,43 @@ def escrever(saida, radares, caixas, agora, log):
         f.write("\n")
 
 
+def escrever_carregadores(saida, carregadores, caixas, agora, log):
+    os.makedirs(saida, exist_ok=True)
+    indice = {"formato_indice": FORMATO_INDICE, "gerado": agora, "fonte": FONTE, "estados": {}}
+    for uf, c in caixas.items():
+        lista = sorted((e for e in carregadores if dentro(c, e["lat"], e["lon"])), key=lambda e: e["id"])
+        doc = {"ver": FORMATO_CARREGADORES, "uf": uf, "gerado": agora, "n": len(lista), "fonte": FONTE,
+               "elements": lista}
+        bruto = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        gz = gzip.compress(bruto, compresslevel=9, mtime=0)
+        with open(os.path.join(saida, uf + ".json.gz.tmp"), "wb") as f:
+            f.write(gz)
+        os.replace(os.path.join(saida, uf + ".json.gz.tmp"), os.path.join(saida, uf + ".json.gz"))
+        indice["estados"][uf] = {"n": len(lista), "bytes": len(gz), "json_bytes": len(bruto),
+                                 "sha256": hashlib.sha256(gz).hexdigest()}
+        log(f"{uf}: {len(lista)} eletropostos, {len(gz)} bytes ({len(bruto)} sem compactar)")
+    with open(os.path.join(saida, "indice.json"), "w", encoding="utf-8") as f:
+        json.dump(indice, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pbf", required=True, help="extrato do Brasil (.osm.pbf, Geofabrik)")
     ap.add_argument("--saida", help="pasta dos <UF>.json.gz e do indice.json")
+    ap.add_argument("--carregadores", help="pasta dos eletropostos (<UF>.json.gz e indice.json)")
     ap.add_argument("--estados", help="grava também a tabela das caixas dos estados (JSON)")
     ap.add_argument("--elementos", help="grava só os elementos (formato do Overpass) da --caixa")
     ap.add_argument("--caixa", help="S,W,N,E para --elementos")
     ap.add_argument("--agora", type=int, default=None, help="ms desde 1970 (testes)")
     a = ap.parse_args()
-    if not a.saida and not a.elementos and not a.estados:
-        ap.error("diga --saida, --estados ou --elementos")
+    if not a.saida and not a.elementos and not a.estados and not a.carregadores:
+        ap.error("diga --saida, --carregadores, --estados ou --elementos")
 
     def log(m):
         print(m, file=sys.stderr, flush=True)
 
-    elementos, caixas = ler_extrato(a.pbf, log)
+    elementos, caixas, carregadores = ler_extrato(a.pbf, log, com_carregadores=bool(a.carregadores))
     if len(caixas) != 27:
         sys.exit(f"esperava 27 estados, vieram {len(caixas)}")
     if a.estados:
@@ -367,8 +429,11 @@ def main():
         with open(a.elementos, "w", encoding="utf-8") as f:
             json.dump({"elements": sel}, f, ensure_ascii=False, separators=(",", ":"))
         log(f"{len(sel)} elementos na caixa")
+    agora = a.agora if a.agora is not None else int(time.time() * 1000)
+    if a.carregadores:
+        log(f"{len(carregadores)} eletropostos")
+        escrever_carregadores(a.carregadores, carregadores, caixas, agora, log)
     if a.saida:
-        agora = a.agora if a.agora is not None else int(time.time() * 1000)
         radares = [arredondar(r) for r in montar(elementos)]
         log(f"{len(radares)} radares ({sum(1 for r in radares if r[6] is not None)} com via)")
         escrever(a.saida, radares, caixas, agora, log)
